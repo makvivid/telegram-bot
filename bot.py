@@ -2391,51 +2391,45 @@ async def auto_control():
 # ================================================================================
 
 async def start_bot_with_retry():
-    """Запускает бота с обработкой ошибок сети и повторными попытками"""
+    """Запускает веб-сервер 1 раз, а polling перезапускает бесконечно при сбоях"""
     retries = 0
-    max_retries = 10
-    base_delay = 5
 
-    while retries < max_retries:
+    # Веб-сервер и автоконтроль запускаем ОДИН РАЗ
+    asyncio.create_task(run_web_server())
+    asyncio.create_task(auto_control())
+
+    # Удаляем вебхук один раз при старте
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+    except Exception as e:
+        log_warn(f"Не удалось удалить вебхук при старте: {e}")
+
+    while True:
         try:
-            log_info(f"Попытка запуска #{retries + 1}...")
-            await bot.delete_webhook(drop_pending_updates=True)
-            
-            await asyncio.gather(
-    dp.start_polling(),
-    run_web_server(),
-    auto_control()
-)
-            break
-
-        except (aiohttp.client_exceptions.ClientConnectorError, 
-                aiohttp.client_exceptions.ServerDisconnectedError,
-                exceptions.NetworkError) as e:
             retries += 1
-            wait_time = base_delay * (2 ** (retries - 1))
-            log_warn(f"Ошибка сети: {e}. Повтор через {wait_time} сек (попытка {retries}/{max_retries})")
-            await asyncio.sleep(wait_time)
+            log_info(f"Запуск polling (попытка #{retries})...")
+            await dp.start_polling(close_bot_session=False)
 
         except exceptions.RetryAfter as e:
             wait_time = e.retry_after + 1
-            log_warn(f"Flood control: нужно подождать {wait_time} сек.")
+            log_warn(f"Flood control: ждём {wait_time} сек.")
             await asyncio.sleep(wait_time)
 
-        except exceptions.TelegramAPIError as e:
-            if "Bad Gateway" in str(e) or "Gateway" in str(e):
-                retries += 1
-                wait_time = base_delay * (2 ** (retries - 1))
-                log_warn(f"Ошибка шлюза (Bad Gateway): {e}. Повтор через {wait_time} сек")
-                await asyncio.sleep(wait_time)
-            else:
-                raise e
+        except (exceptions.TelegramAPIError, exceptions.NetworkError,
+                aiohttp.ClientError, asyncio.TimeoutError) as e:
+            wait_time = min(5 * retries, 60)
+            log_warn(f"Сбой Telegram/сети: {e}. Перезапуск через {wait_time} сек...")
+            await asyncio.sleep(wait_time)
 
         except Exception as e:
-            log_error(f"Критическая ошибка: {e}")
-            raise e
+            wait_time = min(10 * retries, 120)
+            log_error(f"Ошибка polling: {e}. Перезапуск через {wait_time} сек...")
+            await asyncio.sleep(wait_time)
 
-    else:
-        log_error("Не удалось запустить бота после нескольких попыток.")
+        else:
+            log_warn("Polling завершился, перезапуск через 5 сек...")
+            await asyncio.sleep(5)
+
 
 # ================ ВЕБ-СЕРВЕР ================
 async def handle_web(request):
@@ -2444,6 +2438,7 @@ async def handle_web(request):
     return web.Response(
         text=f"🤖 Бот ДОНАКВА работает!\n⏰ {working_status}\n👨‍💼 Админов: {len(ADMIN_IDS)}"
     )
+
 
 async def run_web_server():
     """Запускает веб-сервер для хостинга"""
@@ -2460,6 +2455,7 @@ async def run_web_server():
     await site.start()
 
     await asyncio.Event().wait()
+
 
 # ================ ТОЧКА ВХОДА ================
 if __name__ == "__main__":
