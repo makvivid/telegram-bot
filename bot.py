@@ -2408,7 +2408,7 @@ async def start_bot_with_retry():
         try:
             retries += 1
             log_info(f"Запуск polling (попытка #{retries})...")
-            await dp.start_polling(close_bot_session=False)
+            await dp.start_polling()
 
         except exceptions.RetryAfter as e:
             wait_time = e.retry_after + 1
